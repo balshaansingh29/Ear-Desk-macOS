@@ -24,8 +24,39 @@ func openSettingsWindow() {
     }
 }
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.set(false, forKey: "menuBarOnlyEnabled")
+        NSApp.setActivationPolicy(.regular)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            for window in sender.windows {
+                let title = window.title.lowercased()
+                if title.contains("settings") || title.contains("preferences") || window.className.contains("Preferences") {
+                    continue
+                }
+                if window.isMiniaturized {
+                    window.deminiaturize(nil)
+                }
+                window.setIsVisible(true)
+                window.makeKeyAndOrderFront(nil)
+                sender.activate(ignoringOtherApps: true)
+                return false
+            }
+        }
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+}
+
 @main
 struct EarDeskApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var controller = EarbudsController()
     @StateObject private var updater = AppUpdater.shared
     @StateObject private var iconManager = AppIconManager.shared
@@ -38,6 +69,7 @@ struct EarDeskApp: App {
                 .environmentObject(updater)
                 .environmentObject(iconManager)
         }
+        .defaultSize(width: 1120, height: 800)
         .windowResizability(.contentMinSize)
         Settings {
             SettingsView()
@@ -59,16 +91,23 @@ struct EarDeskApp: App {
             }
         }
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: .constant(true)) {
             MenuBarPopoverView()
                 .environmentObject(controller)
                 .environmentObject(updater)
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 if let image = controller.menuBarIcon {
                     Image(nsImage: image)
+                        .renderingMode(.template)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 18, height: 18)
+                        .accessibilityLabel("Ear-Desk")
                 } else {
                     Image(systemName: controller.model?.systemIconName ?? "earbuds")
+                        .symbolRenderingMode(.monochrome)
+                        .accessibilityLabel("Ear-Desk")
                 }
                 if controller.showMenuBarBatteryPercentage, let pct = controller.primaryBatteryPercentageString {
                     Text(pct)
@@ -182,8 +221,8 @@ struct MenuContent: View {
                 }
             }
 
-            // MARK: Equalizer Menu Switcher
-            Menu("Equalizer") {
+            // MARK: Equaliser Menu Switcher
+            Menu("Equaliser") {
                 if case .listeningMode(let presets)? = ctl.model?.eqStyle {
                     ForEach(presets, id: \.wire) { p in
                         Button {
@@ -234,9 +273,9 @@ struct MenuContent: View {
                 }
             }
 
-            // MARK: Bass Enhance Menu Switcher (if supported)
+            // MARK: Ultra Bass Menu Switcher (if supported)
             if ctl.model?.supportsBassEnhance ?? false {
-                Menu("Bass Enhance") {
+                Menu("Ultra Bass") {
                     Button {
                         ctl.setBass(enabled: !ctl.bassEnabled, level: ctl.bassLevel)
                     } label: {
@@ -269,7 +308,7 @@ struct MenuContent: View {
                         ctl.setDualConnection(!ctl.dualConnectionEnabled)
                     } label: {
                         HStack {
-                            Text(ctl.dualConnectionEnabled ? "Multipoint: Enabled" : "Multipoint: Disabled")
+                            Text(ctl.dualConnectionEnabled ? "Enabled" : "Disabled")
                             if ctl.dualConnectionEnabled { Image(systemName: "checkmark") }
                         }
                     }
@@ -320,13 +359,161 @@ struct MenuContent: View {
 }
 
 
-// MARK: - Interactive Menu Bar Popover View (Option 6)
+// MARK: - Interactive Menu Bar Popover View (Native macOS Control Center Style)
+
+private struct MacControlTileButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: configuration.isPressed)
+    }
+}
+
+private struct MacCircularIconButton: View {
+    let systemName: String
+    let helpText: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    Circle()
+                        .fill(Color.primary.opacity(isHovered ? (colorScheme == .dark ? 0.16 : 0.11) : (colorScheme == .dark ? 0.09 : 0.06)))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.5)
+                )
+        }
+        .buttonStyle(MacControlTileButtonStyle())
+        .onHover { isHovered = $0 }
+        .help(helpText)
+    }
+}
+
+private struct MacFooterButton: View {
+    let title: String
+    let systemName: String?
+    var trailingHint: String? = nil
+    let action: () -> Void
+
+    @State private var isHovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemName {
+                    Image(systemName: systemName)
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                if let trailingHint {
+                    Text(trailingHint)
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .foregroundStyle(isHovered ? Color.primary : Color.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isHovered ? Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.07) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
+private struct PopoverHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+private struct PopoverWindowExpander: NSViewRepresentable {
+    var contentHeight: CGFloat
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setFrameSize(.zero)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard contentHeight > 80 else { return }
+        let targetHeight = ceil(contentHeight)
+        guard abs(context.coordinator.lastHeight - targetHeight) > 0.5 else { return }
+        context.coordinator.lastHeight = targetHeight
+
+        DispatchQueue.main.async {
+            guard let window = nsView.window else { return }
+            let className = window.className
+            guard className.contains("StatusBar") || className.contains("MenuBarExtra") || className.contains("Popover") else {
+                return
+            }
+            let current = window.frame
+            guard abs(current.height - targetHeight) > 0.5 else { return }
+            // Keep top edge anchored to the menu bar so the popup expands/collapses downward smoothly.
+            let newOriginY = current.maxY - targetHeight
+            let targetFrame = NSRect(x: current.origin.x, y: newOriginY, width: current.width, height: targetHeight)
+            window.contentView?.invalidateIntrinsicContentSize()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                window.animator().setFrame(targetFrame, display: true)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var lastHeight: CGFloat = 0 }
+}
 
 struct MenuBarPopoverView: View {
     @EnvironmentObject var ctl: EarbudsController
     @EnvironmentObject var updater: AppUpdater
     @ObservedObject var iconManager = AppIconManager.shared
     @ObservedObject var hotkeyManager = GlobalHotkeyManager.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    @Namespace private var ancNamespace
+    @Namespace private var strengthNamespace
+    @Namespace private var spatialNamespace
+
+    @State private var showEQPicker = false
+    @State private var showBassLevels = false
+    @State private var hoveredTileID: String? = nil
+    @State private var measuredHeight: CGFloat = 0
+
+    private var moduleFill: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.065 : 0.045)
+    }
+
+    private var moduleHoverFill: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.105 : 0.075)
+    }
+
+    private var moduleBorder: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08)
+    }
+
+    private var insetWellFill: Color {
+        colorScheme == .dark ? Color.black.opacity(0.26) : Color.black.opacity(0.06)
+    }
 
     private func bringAppToFront() {
         NSApp.activate(ignoringOtherApps: true)
@@ -347,280 +534,828 @@ struct MenuBarPopoverView: View {
         }
     }
 
+    private var availableANCModes: [ANCMode] {
+        guard let caps = ctl.model?.anc else { return ANCMode.allCases }
+        var modes: [ANCMode] = [.off]
+        if caps.contains(.transparency) { modes.append(.transparency) }
+        if caps.contains(.strengthBase) { modes.append(.high) }
+        if caps.contains(.strengthMid) { modes.append(.mid) }
+        if caps.contains(.strengthBase) { modes.append(.low) }
+        if caps.contains(.strengthAdaptive) { modes.append(.adaptive) }
+        if !caps.contains(.strengthBase) { modes.append(.high) }
+        return modes
+    }
+
+    private var availableStrengths: [ANCMode] {
+        availableANCModes.filter { $0 == .high || $0 == .mid || $0 == .low || $0 == .adaptive }
+    }
+
+    private var isNCActive: Bool {
+        ctl.anc == .high || ctl.anc == .mid || ctl.anc == .low || ctl.anc == .adaptive
+    }
+
+    private var eqPresets: [(name: String, wire: UInt8)] {
+        switch ctl.model?.eqStyle {
+        case .listeningMode(let p)?: return p
+        default: return [("Balanced", 0), ("More Voice", 1), ("More Treble", 2), ("More Bass", 3), ("Custom", 6)]
+        }
+    }
+
+    private var currentEQName: String {
+        eqPresets.first(where: { $0.wire == ctl.eqWire })?.name ?? "Balanced"
+    }
+
+    private var headerSubtitle: String {
+        if ctl.link == .connected {
+            let modelName = ctl.model?.displayName ?? "Connected"
+            return ctl.firmware.isEmpty ? modelName : "\(modelName) · FW \(ctl.firmware)"
+        }
+        return ctl.isAwaitingReboot ? "Rebooting…" : "Not Connected"
+    }
+
+    private var activeANCLabel: String {
+        guard let anc = ctl.anc else { return "—" }
+        switch anc {
+        case .off: return "Off"
+        case .transparency: return "Transparency"
+        case .low: return "Low"
+        case .mid: return "Mid"
+        case .high: return "High"
+        case .adaptive: return "Adaptive"
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            // Header: Status dot, Device Name & Quick Action Icons
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(ctl.link == .connected ? Color.green : NothingTheme.red)
-                    .frame(width: 7, height: 7)
+        VStack(alignment: .leading, spacing: 10) {
+            // MARK: Native macOS Control Center Header
+            HStack(alignment: .center, spacing: 10) {
+                ZStack(alignment: .bottomTrailing) {
+                    Circle()
+                        .fill(moduleFill)
+                        .frame(width: 36, height: 36)
+                        .overlay(
+                            Group {
+                                if ctl.link == .connected, let img = ProductAssets.image(for: ctl.model?.base) {
+                                    Image(nsImage: img)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .padding(4)
+                                } else {
+                                    Image(systemName: ctl.model?.systemIconName ?? "headphones")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(ctl.link == .connected ? Color.primary : Color.secondary)
+                                }
+                            }
+                        )
+                        .overlay(Circle().strokeBorder(moduleBorder, lineWidth: 0.5))
 
-                Text(ctl.link == .connected ? ctl.deviceName.uppercased() : "EAR-DESK")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .tracking(1.2)
-                    .foregroundStyle(.white)
+                    Circle()
+                        .fill(ctl.link == .connected ? Color.green : Color.secondary.opacity(0.55))
+                        .frame(width: 9, height: 9)
+                        .overlay(Circle().strokeBorder(colorScheme == .dark ? Color.black.opacity(0.7) : Color.white.opacity(0.9), lineWidth: 1.5))
+                        .offset(x: 1, y: 1)
+                }
 
-                Spacer()
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(ctl.link == .connected ? ctl.deviceName : "Ear-Desk")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text(headerSubtitle)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(ctl.isAwaitingReboot ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
 
                 HStack(spacing: 6) {
-                    Button {
+                    MacCircularIconButton(
+                        systemName: "arrow.up.left.and.arrow.down.right",
+                        helpText: "Open Ear-Desk"
+                    ) {
                         bringAppToFront()
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(NothingTheme.textSecondary)
-                            .padding(5)
-                            .background(Color.white.opacity(0.06), in: Circle())
                     }
-                    .buttonStyle(.plain)
-                    .help("Open Full App Window")
 
-                    Button {
+                    MacCircularIconButton(
+                        systemName: "gearshape",
+                        helpText: "Settings (⌘,)"
+                    ) {
                         openSettingsWindow()
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(NothingTheme.textSecondary)
-                            .padding(5)
-                            .background(Color.white.opacity(0.06), in: Circle())
                     }
-                    .buttonStyle(.plain)
-                    .help("Settings (⌘,)")
                 }
             }
+            .padding(.horizontal, 2)
 
             if ctl.link == .connected {
-                // Interactive Battery Mini Cards
-                HStack(spacing: 6) {
+                // Status / Reboot / Exclusivity banner
+                if ctl.isAwaitingReboot {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.78)
+                        Text("Applying \(ctl.rebootReason)…")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.30), lineWidth: 0.5))
+                } else if let notice = ctl.exclusivityNotice {
+                    HStack(spacing: 7) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.orange)
+                        Text(notice)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.5))
+                }
+
+                // MARK: Battery Cards
+                HStack(spacing: 7) {
                     if let s = ctl.battery.stereo {
-                        batteryPill(label: "HEADPHONES", level: s.level, charging: s.charging, icon: ctl.model?.systemIconName ?? "headphones")
+                        batteryCard(label: "Battery", badge: "H", level: s.level, charging: s.charging, isWide: true)
                     } else {
                         if let l = ctl.battery.left {
-                            batteryPill(label: "L", level: l.level, charging: l.charging, icon: "earbuds")
+                            batteryCard(label: "Left", badge: "L", level: l.level, charging: l.charging, isWide: false)
                         }
                         if let r = ctl.battery.right {
-                            batteryPill(label: "R", level: r.level, charging: r.charging, icon: "earbuds")
+                            batteryCard(label: "Right", badge: "R", level: r.level, charging: r.charging, isWide: false)
                         }
                         if let c = ctl.battery.caseCell {
-                            batteryPill(label: "CASE", level: c.level, charging: c.charging, icon: "earbuds.case")
+                            batteryCard(label: "Case", badge: "C", level: c.level, charging: c.charging, isWide: false)
                         }
                     }
                 }
 
-                // Interactive ANC Segmented Control Bar
+                // MARK: Noise Control Module
                 if ctl.model?.hasANC ?? true {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("NOISE CONTROL")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                            .tracking(1.0)
-                            .foregroundStyle(NothingTheme.textSecondary)
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Text("Noise Control")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(activeANCLabel)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isNCActive ? Color.accentColor : Color.secondary)
+                        }
 
-                        let hasAdaptive = ctl.model?.anc?.contains(.strengthAdaptive) == true
-                        let activeANC = ctl.anc
-
-                        HStack(spacing: 4) {
-                            ancButton(
-                                title: hasAdaptive ? "Adaptive" : "Noise Cancelling",
-                                systemIcon: "earbuds.noise.cancelling",
-                                isSelected: activeANC == .high || activeANC == .adaptive
-                            ) {
-                                ctl.setANC(hasAdaptive ? .adaptive : .high)
+                        HStack(spacing: 3) {
+                            if !availableStrengths.isEmpty {
+                                ancSegment(
+                                    title: "Noise Canc.",
+                                    icon: "ear.badge.waveform",
+                                    isSelected: isNCActive
+                                ) {
+                                    if !isNCActive {
+                                        let preferred = availableStrengths.contains(.adaptive) ? .adaptive : (availableStrengths.contains(.high) ? .high : availableStrengths[0])
+                                        ctl.setANC(preferred)
+                                    }
+                                }
                             }
 
-                            if ctl.model?.anc?.contains(.transparency) ?? true {
-                                ancButton(
+                            if availableANCModes.contains(.transparency) {
+                                ancSegment(
                                     title: "Transparency",
-                                    systemIcon: "earbuds.noise.cancelling",
-                                    isSelected: activeANC == .transparency
+                                    icon: "waveform",
+                                    isSelected: ctl.anc == .transparency
                                 ) {
                                     ctl.setANC(.transparency)
                                 }
                             }
 
-                            ancButton(
+                            ancSegment(
                                 title: "Off",
-                                systemIcon: "slash.circle",
-                                isSelected: activeANC == .off
+                                icon: "circle.slash",
+                                isSelected: ctl.anc == .off
                             ) {
                                 ctl.setANC(.off)
                             }
                         }
+                        .padding(3)
+                        .background(insetWellFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        if isNCActive && availableStrengths.count > 1 {
+                            HStack(spacing: 2) {
+                                ForEach(availableStrengths, id: \.self) { mode in
+                                    ancStrengthSegment(mode: mode)
+                                }
+                            }
+                            .padding(2.5)
+                            .background(insetWellFill, in: Capsule())
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
                     }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(moduleFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(moduleBorder, lineWidth: 0.5))
+                    .animation(.spring(response: 0.26, dampingFraction: 0.82), value: isNCActive)
+                    .animation(.spring(response: 0.24, dampingFraction: 0.82), value: ctl.anc)
                 }
 
-                // Bass & Spatial Audio Row
-                HStack(spacing: 8) {
-                    if ctl.model?.supportsBassEnhance ?? false {
-                        Button {
-                            ctl.setBass(enabled: !ctl.bassEnabled, level: ctl.bassLevel == 0 ? 3 : ctl.bassLevel)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 9, weight: .bold))
-                                Text(ctl.bassEnabled ? "Bass L\(ctl.bassLevel)" : "Bass Off")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            }
-                            .foregroundStyle(ctl.bassEnabled ? Color.white : NothingTheme.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(ctl.bassEnabled ? NothingTheme.red : Color.white.opacity(0.06), in: Capsule())
+                // MARK: Spatial Audio Selector (matches Noise Control directly below it)
+                let spatialModes = ctl.model?.supportedSpatialModes ?? []
+                if !spatialModes.isEmpty {
+                    let isBlocked = ctl.isSpatialBlockedByBass
+                    let isActive = ctl.spatialAudio != .off && !isBlocked
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Text("Spatial Audio")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(isBlocked ? "Bass On" : ctl.spatialAudio.title)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
                         }
-                        .buttonStyle(.plain)
-                    }
 
-                    if let modes = ctl.model?.supportedSpatialModes, !modes.isEmpty {
-                        Menu {
-                            ForEach(modes) { mode in
-                                Button(mode.title) {
+                        HStack(spacing: 3) {
+                            ForEach(spatialModes) { mode in
+                                spatialSegment(mode: mode, isSelected: ctl.spatialAudio == mode && !isBlocked) {
                                     ctl.setSpatialAudio(mode)
                                 }
                             }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "beats.headphones")
-                                    .font(.system(size: 9, weight: .bold))
-                                Text(ctl.spatialAudio.title.uppercased())
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            }
-                            .foregroundStyle(ctl.spatialAudio != .off ? Color.white : NothingTheme.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(ctl.spatialAudio != .off ? Color.white.opacity(0.18) : Color.white.opacity(0.06), in: Capsule())
                         }
-                        .menuStyle(.borderlessButton)
+                        .padding(3)
+                        .background(insetWellFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        if isBlocked {
+                            Text("Turn off Ultra Bass to enable Spatial Audio.")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(moduleFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(moduleBorder, lineWidth: 0.5))
+                    .opacity(isBlocked ? 0.58 : 1.0)
+                    .disabled(isBlocked)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.82), value: ctl.spatialAudio)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isBlocked)
+                }
+
+                // MARK: Low Lag (Left) + Equaliser (Right of Low Lag)
+                let eqBlocked = ctl.isEQBlockedByClipProMode
+                HStack(spacing: 7) {
+                    controlTileButton(
+                        id: "lowLag",
+                        title: "Low Lag",
+                        subtitle: ctl.lowLatency ? "On" : "Off",
+                        icon: ctl.lowLatency ? "bolt.horizontal.fill" : "bolt.horizontal",
+                        isActive: ctl.lowLatency,
+                        isExpanded: false,
+                        showsChevron: false
+                    ) {
+                        ctl.setLowLatency(!ctl.lowLatency)
                     }
 
-                    // Equalizer Quick Preset Menu
-                    let presets: [(name: String, wire: UInt8)] = {
-                        switch ctl.model?.eqStyle {
-                        case .listeningMode(let p)?: return p
-                        default: return [("Balanced", 0), ("More Voice", 1), ("More Treble", 2), ("More Bass", 3), ("Custom", 6)]
+                    controlTileButton(
+                        id: "equaliser",
+                        title: "Equaliser",
+                        subtitle: eqBlocked ? "Disabled" : currentEQName,
+                        icon: "slider.vertical.3",
+                        isActive: ctl.eqWire != 0 && !eqBlocked,
+                        isExpanded: showEQPicker,
+                        showsChevron: true
+                    ) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                            showEQPicker.toggle()
+                            if showEQPicker { showBassLevels = false }
                         }
+                    }
+                    .disabled(eqBlocked)
+                    .opacity(eqBlocked ? 0.48 : 1.0)
+                }
+
+                // Inline Expandable macOS Equaliser Drawer
+                if showEQPicker && !eqBlocked {
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack {
+                            Text("Equaliser Preset")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Done") {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                    showEQPicker = false
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                        }
+
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                            ForEach(eqPresets, id: \.wire) { preset in
+                                let selected = ctl.eqWire == preset.wire
+                                Button {
+                                    withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                                        ctl.setEQ(wire: preset.wire)
+                                    }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text(preset.name)
+                                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                        if selected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 9.5, weight: .bold))
+                                        }
+                                    }
+                                    .foregroundStyle(selected ? Color.white : Color.primary)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 6.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(selected ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055))
+                                    )
+                                }
+                                .buttonStyle(MacControlTileButtonStyle())
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(moduleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(moduleBorder, lineWidth: 0.5))
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                // MARK: Ultra Bass Row (expandable level selector when active)
+                if ctl.model?.supportsBassEnhance ?? false {
+                    let isReadOnly = !(ctl.model?.canWriteBassEnhance ?? true)
+                    let isBlocked = ctl.isBassBlockedBySpatial
+                    let isActive = ctl.bassEnabled && !isBlocked
+                    let threeStage = ctl.model?.threeStageBass ?? false
+                    let bassSubtitle: String = {
+                        if isBlocked { return "Spatial On" }
+                        if !isActive { return "Off" }
+                        if threeStage {
+                            return ctl.bassLevel == 0 ? "Low" : (ctl.bassLevel == 1 ? "Mid" : "High")
+                        }
+                        return "Level \(ctl.bassLevel)"
                     }()
-                    let currentEQName = presets.first(where: { $0.wire == ctl.eqWire })?.name ?? "EQ"
+                    let levelRange: [(level: Int, label: String)] = threeStage
+                        ? [(0, "Low"), (1, "Mid"), (2, "High")]
+                        : (1...5).map { ($0, "\($0)") }
 
-                    Menu {
-                        ForEach(presets, id: \.wire) { p in
-                            Button(p.name) {
-                                ctl.setEQ(wire: p.wire)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8.5) {
+                            Button {
+                                guard !isReadOnly && !isBlocked else { return }
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                                    if isActive {
+                                        showBassLevels.toggle()
+                                        if showBassLevels { showEQPicker = false }
+                                    } else {
+                                        ctl.setBass(enabled: true, level: ctl.bassLevel == 0 ? (threeStage ? 1 : 3) : ctl.bassLevel)
+                                        showBassLevels = true
+                                        showEQPicker = false
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 8.5) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(isActive ? Color.accentColor : Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08))
+                                            .frame(width: 28, height: 28)
+                                        Image(systemName: "waveform.path")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(isActive ? .white : .primary)
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Ultra Bass")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Text(bassSubtitle)
+                                            .font(.system(size: 10, weight: .regular))
+                                            .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                                            .lineLimit(1)
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    if isActive && !isReadOnly {
+                                        Image(systemName: showBassLevels ? "chevron.up" : "chevron.down")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { isActive },
+                                    set: { on in
+                                        guard !isReadOnly && !isBlocked else { return }
+                                        withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                                            ctl.setBass(enabled: on, level: ctl.bassLevel == 0 ? (threeStage ? 1 : 3) : ctl.bassLevel)
+                                            showBassLevels = on
+                                            if on { showEQPicker = false }
+                                        }
+                                    }
+                                )
+                            )
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .labelsHidden()
+                            .disabled(isReadOnly || isBlocked)
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "slider.vertical.3")
-                                .font(.system(size: 9, weight: .bold))
-                            Text(currentEQName.uppercased())
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+
+                        if showBassLevels && isActive && !isReadOnly {
+                            HStack(spacing: 3) {
+                                ForEach(levelRange, id: \.level) { item in
+                                    let selected = ctl.bassLevel == item.level
+                                    Button {
+                                        withAnimation(.spring(response: 0.2, dampingFraction: 0.82)) {
+                                            ctl.setBass(enabled: true, level: item.level)
+                                        }
+                                    } label: {
+                                        Text(item.label)
+                                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                                            .padding(.vertical, 5)
+                                            .frame(maxWidth: .infinity)
+                                            .background {
+                                                if selected {
+                                                    Capsule()
+                                                        .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white)
+                                                        .shadow(color: Color.black.opacity(0.12), radius: 2, y: 1)
+                                                }
+                                            }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(2.5)
+                            .background(insetWellFill, in: Capsule())
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        .foregroundStyle(ctl.eqWire != 0 ? Color.white : NothingTheme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(ctl.eqWire != 0 ? Color.white.opacity(0.18) : Color.white.opacity(0.06), in: Capsule())
                     }
-                    .menuStyle(.borderlessButton)
-
-
-                    Spacer()
-
-                    Button {
-                        ctl.disconnect()
-                    } label: {
-                        Text("DISCONNECT")
-                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                            .tracking(1.0)
-                            .foregroundStyle(NothingTheme.textSecondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.05), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 9.5)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(moduleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(isActive ? Color.accentColor.opacity(0.28) : moduleBorder, lineWidth: 0.5)
+                    )
+                    .disabled(isReadOnly || isBlocked)
+                    .opacity((isReadOnly || isBlocked) ? 0.52 : 1.0)
                 }
             } else {
-                // Not Connected State
-                VStack(spacing: 10) {
-                    Text("No Earbuds Connected")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(NothingTheme.textSecondary)
-                        .padding(.vertical, 6)
+                // MARK: Disconnected State (Native macOS)
+                VStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06))
+                            .frame(width: 54, height: 54)
+                        Image(systemName: "headphones")
+                            .font(.system(size: 23, weight: .light))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(spacing: 3) {
+                        Text("No Device Connected")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text("Open Ear-Desk to connect your Nothing or CMF audio device.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
 
                     Button {
                         bringAppToFront()
                     } label: {
-                        Text("CONNECT IN FULL APP")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .tracking(1.0)
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(Color.white, in: Capsule())
+                        Text("Open Ear-Desk")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7.5)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MacControlTileButtonStyle())
                 }
+                .padding(.vertical, 14)
+                .padding(.horizontal, 12)
                 .frame(maxWidth: .infinity)
+                .background(moduleFill, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(moduleBorder, lineWidth: 0.5))
             }
 
+            // MARK: Native Footer Bar
             Divider()
-                .overlay(Color.white.opacity(0.08))
+                .opacity(0.65)
+                .padding(.vertical, 1)
 
-            // Footer actions: Preferences, Menu Bar Only & Quit
-            HStack {
-                Toggle("Menu Bar Only", isOn: Binding(get: { ctl.menuBarOnly }, set: ctl.setMenuBarOnly))
-                    .font(.system(size: 10, weight: .medium))
-                    .toggleStyle(.checkbox)
+            HStack(spacing: 4) {
+                MacFooterButton(title: "Open App", systemName: "macwindow") {
+                    bringAppToFront()
+                }
 
-                Spacer()
+                if ctl.link == .connected {
+                    Spacer(minLength: 2)
+                    MacFooterButton(title: "Disconnect", systemName: "eject") {
+                        ctl.disconnect()
+                    }
+                } else {
+                    Spacer()
+                }
 
-                Button("Quit") {
+                Spacer(minLength: 2)
+
+                MacFooterButton(title: "Quit", systemName: nil, trailingHint: "⌘Q") {
                     NSApplication.shared.terminate(nil)
                 }
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(NothingTheme.textSecondary)
-                .buttonStyle(.plain)
             }
         }
-        .padding(14)
-        .frame(width: 320)
-        .background(Color(red: 16/255, green: 16/255, blue: 18/255))
-        .preferredColorScheme(.dark)
+        .padding(12)
+        .frame(width: 324)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .preference(key: PopoverHeightKey.self, value: geo.size.height)
+            }
+        )
+        .background(PopoverWindowExpander(contentHeight: measuredHeight))
+        .background(.regularMaterial)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(moduleBorder, lineWidth: 0.5)
+        )
+        .onPreferenceChange(PopoverHeightKey.self) { height in
+            if abs(measuredHeight - height) > 0.5 {
+                measuredHeight = height
+            }
+        }
+        .onChange(of: ctl.link) { newLink in
+            if newLink != .connected {
+                showEQPicker = false
+                showBassLevels = false
+            }
+        }
+    }
+
+    private func spatialIcon(for mode: SpatialAudioMode) -> String {
+        switch mode {
+        case .off: return "circle.slash"
+        case .fixed: return "speaker.wave.2"
+        case .headTracked: return "dot.radiowaves.left.and.right"
+        case .concert: return "music.note"
+        case .theatre: return "film"
+        }
     }
 
     @ViewBuilder
-    private func batteryPill(label: String, level: Int, charging: Bool, icon: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 9))
-                .foregroundStyle(charging ? Color.green : NothingTheme.textSecondary)
-
-            Text("\(label):")
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(NothingTheme.textSecondary)
-
-            Text("\(level)%\(charging ? "⚡" : "")")
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-    }
-
-    @ViewBuilder
-    private func ancButton(title: String, systemIcon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: systemIcon)
-                    .font(.system(size: 9))
-                Text(title)
-                    .font(.system(size: 9.5, weight: isSelected ? .bold : .medium, design: .monospaced))
+    private func spatialSegment(mode: SpatialAudioMode, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                action()
             }
-            .foregroundStyle(isSelected ? .black : .white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: spatialIcon(for: mode))
+                    .font(.system(size: 14, weight: .medium))
+                Text(mode.title)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.78))
+            .padding(.vertical, 7.5)
             .frame(maxWidth: .infinity)
-            .background(isSelected ? Color.white : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.accentColor)
+                        .shadow(color: Color.accentColor.opacity(0.28), radius: 3, y: 1)
+                        .matchedGeometryEffect(id: "menubar_spatial_mode", in: spatialNamespace)
+                }
+            }
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func batteryCard(label: String, badge: String, level: Int, charging: Bool, isWide: Bool) -> some View {
+        let clamped = Double(max(0, min(100, level))) / 100.0
+        let ringColor: Color = charging ? .green : (level <= 15 ? .red : .primary)
+
+        HStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .stroke(Color.primary.opacity(0.12), lineWidth: 2.6)
+                    .frame(width: 28, height: 28)
+                Circle()
+                    .trim(from: 0, to: CGFloat(clamped))
+                    .stroke(ringColor, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 28, height: 28)
+                    .animation(.spring(response: 0.42, dampingFraction: 0.82), value: clamped)
+
+                if charging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.green)
+                } else {
+                    Text(badge)
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 0.5) {
+                Text("\(level)%")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(level <= 15 && !charging ? Color.red : Color.primary)
+                Text(label)
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(.secondary)
+            }
+            if isWide { Spacer() }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(moduleFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(charging ? Color.green.opacity(0.32) : moduleBorder, lineWidth: 0.5)
+        )
+    }
+
+    @ViewBuilder
+    private func ancSegment(title: String, icon: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                action()
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                Text(title)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.78))
+            .padding(.vertical, 7.5)
+            .frame(maxWidth: .infinity)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.accentColor)
+                        .shadow(color: Color.accentColor.opacity(0.28), radius: 3, y: 1)
+                        .matchedGeometryEffect(id: "menubar_anc_mode", in: ancNamespace)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func ancStrengthSegment(mode: ANCMode) -> some View {
+        let isSelected = ctl.anc == mode
+        let text: String = {
+            switch mode {
+            case .high: return "High"
+            case .mid: return "Mid"
+            case .low: return "Low"
+            case .adaptive: return "Adaptive"
+            default: return mode.shortTitle.capitalized
+            }
+        }()
+        Button {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                ctl.setANC(mode)
+            }
+        } label: {
+            Text(text)
+                .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                .padding(.vertical, 4.5)
+                .frame(maxWidth: .infinity)
+                .background {
+                    if isSelected {
+                        Capsule()
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.white)
+                            .shadow(color: Color.black.opacity(0.12), radius: 2, y: 1)
+                            .matchedGeometryEffect(id: "menubar_anc_strength", in: strengthNamespace)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func controlTileButton(
+        id: String,
+        title: String,
+        subtitle: String,
+        icon: String,
+        fallbackIcon: String? = nil,
+        isActive: Bool,
+        isExpanded: Bool,
+        showsChevron: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHovered = hoveredTileID == id
+        let resolvedIcon: String = {
+            if NSImage(systemSymbolName: icon, accessibilityDescription: nil) != nil {
+                return icon
+            }
+            return fallbackIcon ?? icon
+        }()
+
+        let backgroundFill: Color = {
+            if isExpanded {
+                return Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09)
+            }
+            return isHovered ? moduleHoverFill : moduleFill
+        }()
+
+        let circleFill: Color = isActive
+            ? Color.accentColor
+            : Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.08)
+
+        let iconInk: Color = isActive ? .white : .primary
+        let borderColor: Color = isExpanded
+            ? Color.accentColor.opacity(0.45)
+            : (isActive ? Color.accentColor.opacity(0.28) : moduleBorder)
+
+        Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.82)) {
+                action()
+            }
+        } label: {
+            HStack(spacing: 8.5) {
+                ZStack {
+                    Circle()
+                        .fill(circleFill)
+                        .frame(width: 28, height: 28)
+                    Image(systemName: resolvedIcon)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(iconInk)
+                }
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                if showsChevron {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 9.5)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(backgroundFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: isExpanded ? 1 : 0.5)
+            )
+        }
+        .buttonStyle(MacControlTileButtonStyle())
+        .onHover { hovering in
+            if hovering {
+                hoveredTileID = id
+            } else if hoveredTileID == id {
+                hoveredTileID = nil
+            }
+        }
     }
 }
 
@@ -634,11 +1369,11 @@ struct SettingsView: View {
     @ObservedObject var typoManager = TypographyManager.shared
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
     }
 
     private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "7"
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "11"
     }
 
     var body: some View {
@@ -698,15 +1433,6 @@ struct SettingsView: View {
                             set: { ctl.setAutoConnect($0) }
                         )
                     )
-
-                    settingToggle(
-                        title: "Menu Bar Only (Hide Dock Icon)",
-                        subtitle: "Hide the app from the macOS Dock and Cmd+Tab switcher; run exclusively from the menu bar",
-                        isOn: Binding(
-                            get: { ctl.menuBarOnly },
-                            set: { ctl.setMenuBarOnly($0) }
-                        )
-                    )
                 }
 
                 // 2. Notifications & Alerts Section
@@ -728,8 +1454,6 @@ struct SettingsView: View {
                             set: { ctl.setMenuBarBatteryPercentage($0) }
                         )
                     )
-
-
 
                     VStack(alignment: .leading, spacing: 10) {
                         settingToggle(
@@ -785,7 +1509,7 @@ struct SettingsView: View {
                 // 3. Global Shortcuts Section
                 settingsSection(title: "GLOBAL SHORTCUTS") {
                     settingToggle(
-                        title: "Cycle ANC Modes (⌃⌥A)",
+                        title: "Noise Control (⌃⌥A)",
                         subtitle: "Press Control + Option + A anywhere to cycle Noise Cancellation, Transparency & Off",
                         isOn: Binding(
                             get: { hotkeyManager.isANCShortcutEnabled },
@@ -794,11 +1518,29 @@ struct SettingsView: View {
                     )
 
                     settingToggle(
-                        title: "Toggle Low Latency (⌃⌥L)",
-                        subtitle: "Press Control + Option + L anywhere to toggle Low Latency Game Mode",
+                        title: "Low Lag Mode (⌃⌥L)",
+                        subtitle: "Press Control + Option + L anywhere to toggle Low Lag Mode",
                         isOn: Binding(
                             get: { hotkeyManager.isGameModeShortcutEnabled },
                             set: { hotkeyManager.isGameModeShortcutEnabled = $0 }
+                        )
+                    )
+
+                    settingToggle(
+                        title: "Spatial Audio (⌃⌥S)",
+                        subtitle: "Press Control + Option + S anywhere to cycle supported Spatial Audio modes",
+                        isOn: Binding(
+                            get: { hotkeyManager.isSpatialAudioShortcutEnabled },
+                            set: { hotkeyManager.isSpatialAudioShortcutEnabled = $0 }
+                        )
+                    )
+
+                    settingToggle(
+                        title: "Ultra Bass (⌃⌥B)",
+                        subtitle: "Press Control + Option + B anywhere to toggle Ultra Bass on supported models",
+                        isOn: Binding(
+                            get: { hotkeyManager.isBassEnhanceShortcutEnabled },
+                            set: { hotkeyManager.isBassEnhanceShortcutEnabled = $0 }
                         )
                     )
                 }
@@ -984,25 +1726,31 @@ struct SettingsView: View {
             .padding(22)
         }
         .frame(width: 440, height: 560)
+        .background(NothingTheme.bg)
         .preferredColorScheme(.dark)
     }
 
     @ViewBuilder
     private func settingsSection<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title)
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .tracking(1.0)
-                .foregroundStyle(NothingTheme.textTertiary)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(NothingTheme.red)
+                    .frame(width: 4.5, height: 4.5)
+                Text(title)
+                    .font(typoManager.dotFont(size: typoManager.useDotMatrix ? 11 : 9.5, weight: .bold))
+                    .tracking(1.4)
+                    .foregroundStyle(NothingTheme.textSecondary)
+            }
 
             VStack(spacing: 12) {
                 content()
             }
-            .padding(14)
-            .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(16)
+            .background(NothingTheme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(NothingTheme.border, lineWidth: 1)
             )
         }
     }
@@ -1142,8 +1890,21 @@ public final class AppIconManager: ObservableObject {
         }
     }
 
-    /// Sets the dock icon in-memory without disk modifications or permission prompts
+    /// True when the app bundle contains a compiled Icon Composer asset catalog (`Assets.car`).
+    private var hasCompiledIconCatalog: Bool {
+        Bundle.main.url(forResource: "Assets", withExtension: "car") != nil
+    }
+
+    /// Uses macOS's native dynamic Icon Composer catalog (`Assets.car`) when Automatic is selected,
+    /// or applies the corresponding Icon Composer rendered image for explicit style overrides.
     public func applyCurrentIcon() {
+        if selectedTheme == .automatic && hasCompiledIconCatalog {
+            if #available(macOS 26.0, *) {
+                NSApplication.shared.applicationIconImage = nil
+                self.objectWillChange.send()
+                return
+            }
+        }
         let name = iconName(for: selectedTheme)
         guard let image = loadIconImage(named: name) else { return }
         NSApplication.shared.applicationIconImage = image
@@ -1238,11 +1999,30 @@ public final class AppIconManager: ObservableObject {
 // MARK: - Window Delegate to Hide on Close Instead of Quitting or Destroying
 final class MainWindowDelegate: NSObject, NSWindowDelegate {
     static let shared = MainWindowDelegate()
+    static let minWidth: CGFloat = 460
+    static let minHeight: CGFloat = 620
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        // If user closes window, order it out to hide it into menu bar cleanly
+        if sender.styleMask.contains(.fullScreen) {
+            sender.toggleFullScreen(nil)
+            return false
+        }
         sender.orderOut(nil)
         return false
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        let clampedWidth = max(frameSize.width, Self.minWidth)
+        let clampedHeight = max(frameSize.height, Self.minHeight)
+        return NSSize(width: clampedWidth, height: clampedHeight)
+    }
+
+    static func enforceSizeConstraints(on window: NSWindow) {
+        window.minSize = NSSize(width: minWidth, height: minHeight)
+        window.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        window.contentMinSize = NSSize(width: minWidth, height: minHeight)
+        window.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        window.collectionBehavior.insert(.fullScreenPrimary)
     }
 }
 
@@ -1253,10 +2033,17 @@ struct WindowAccessor: NSViewRepresentable {
             if let window = view.window {
                 window.delegate = MainWindowDelegate.shared
                 window.isReleasedWhenClosed = false
+                MainWindowDelegate.enforceSizeConstraints(on: window)
             }
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            if let window = nsView.window {
+                MainWindowDelegate.enforceSizeConstraints(on: window)
+            }
+        }
+    }
 }

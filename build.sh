@@ -16,6 +16,28 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.icns ]; then
     cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
+if [ -d Resources/AppIcon.icon ] && command -v actool &>/dev/null; then
+    ICON_ABS="$(pwd)/Resources/AppIcon.icon"
+    RES_ABS="$(pwd)/$APP/Contents/Resources"
+    PLIST_TMP=$(mktemp)
+    echo "Compiling Icon Composer icon: Resources/AppIcon.icon"
+    actool "$ICON_ABS" \
+        --compile "$RES_ABS" \
+        --output-format human-readable-text \
+        --warnings --errors \
+        --output-partial-info-plist "$PLIST_TMP" \
+        --app-icon AppIcon \
+        --enable-on-demand-resources NO \
+        --development-region en \
+        --target-device mac \
+        --minimum-deployment-target 13.0 \
+        --platform macosx
+    rm -f "$PLIST_TMP"
+    # Keep high-resolution Retina fallback .icns for macOS 13–15 alongside Liquid Glass Assets.car
+    if [ -f Resources/AppIcon.icns ]; then
+        cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+    fi
+fi
 if [ -d Resources/Products ]; then
     mkdir -p "$APP/Contents/Resources/Products"
     cp Resources/Products/*.png "$APP/Contents/Resources/Products/"
@@ -29,6 +51,11 @@ if [ -d Resources/AppIcons ]; then
     cp Resources/AppIcons/*.png "$APP/Contents/Resources/AppIcons/"
     cp Resources/AppIcons/*.icns "$APP/Contents/Resources/AppIcons/"
 fi
+
+# Single-source version & build number from Resources/Info.plist
+APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+APP_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Resources/Info.plist)
+echo "Building Ear-Desk v${APP_VERSION} (build ${APP_BUILD})"
 
 # Ad-hoc sign so macOS will grant the Bluetooth permission prompt. Use your Developer ID to distribute.
 # Build macOS WidgetKit extension (.appex)
@@ -54,9 +81,9 @@ cat << EOF_PLIST > "$WIDGET_EXT/Contents/Info.plist"
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.8.1</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>${APP_BUILD}</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key>
@@ -82,10 +109,11 @@ file "$APP/Contents/MacOS/EarDesk"
 
 # Create fancy branded DMG installer if python3 and hdiutil are available
 if command -v python3 &>/dev/null; then
-    python3 -c '
+    APP_VERSION="$APP_VERSION" python3 -c '
 import os, subprocess, time, glob
 
-dmg_path = "build/Ear-Desk-macOS-v1.8.1.dmg"
+version = os.environ["APP_VERSION"]
+dmg_path = f"build/Ear-Desk-macOS-v{version}.dmg"
 temp_dmg = "build/temp_installer.dmg"
 vol_name = "Ear-Desk"
 src_app = "build/Ear-Desk.app"
@@ -103,12 +131,13 @@ for line in mount_list.splitlines():
 if os.path.exists(temp_dmg): os.remove(temp_dmg)
 if os.path.exists(dmg_path): os.remove(dmg_path)
 
-# Always copy light icon to app bundle before packaging DMG so app inside DMG is Light
+# Keep compiled Icon Composer Assets.car + fallback AppIcon.icns intact inside the app bundle.
+# Use Icon Composer rendered Light icon for the DMG volume icon itself.
 app_icon_light = "Resources/AppIcons/AppIcon-Light.icns"
-if os.path.exists(app_icon_light):
+if not os.path.exists(f"{src_app}/Contents/Resources/Assets.car") and os.path.exists(app_icon_light):
     subprocess.run(["cp", app_icon_light, f"{src_app}/Contents/Resources/AppIcon.icns"], check=False)
 
-# Re-sign app with light icon
+# Re-sign app
 subprocess.run(["codesign", "--force", "--deep", "--sign", "-", src_app], check=False)
 
 # Create 140MB temp dmg
@@ -186,7 +215,7 @@ print("DMG build completed successfully with Light icon inside and out!")
 '
 fi
 # Also package release ZIP archive for portable use
-zip_path="build/Ear-Desk-macOS-v1.8.1.zip"
+zip_path="build/Ear-Desk-macOS-v${APP_VERSION}.zip"
 rm -f "$zip_path"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$zip_path"
 echo "ZIP archive created at: $zip_path"

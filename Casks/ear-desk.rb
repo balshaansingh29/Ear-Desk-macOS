@@ -1,6 +1,6 @@
 cask "ear-desk" do
-  version "1.8.1"
-  sha256 "f55807cad12d864eb5159a7f8a29ec94f7e36fd3a9ecb4630f859b1ee4c8899b"
+  version "2.0.0"
+  sha256 "72a5e947cea5f2c7c81683e449ac6d6de712d26fcba534bc59ebaf079d8dde34"
 
   url "https://github.com/balshaansingh29/Ear-Desk-macOS/releases/download/v#{version}/Ear-Desk-macOS-v#{version}.dmg"
   name "Ear-Desk"

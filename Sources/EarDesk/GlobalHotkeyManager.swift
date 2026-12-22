@@ -19,6 +19,20 @@ final class GlobalHotkeyManager: ObservableObject {
         }
     }
 
+    @Published var isSpatialAudioShortcutEnabled: Bool = UserDefaults.standard.object(forKey: "globalHotkeySpatialEnabled") != nil ? UserDefaults.standard.bool(forKey: "globalHotkeySpatialEnabled") : false {
+        didSet {
+            UserDefaults.standard.set(isSpatialAudioShortcutEnabled, forKey: "globalHotkeySpatialEnabled")
+            updateRegistration()
+        }
+    }
+
+    @Published var isBassEnhanceShortcutEnabled: Bool = UserDefaults.standard.object(forKey: "globalHotkeyBassEnabled") != nil ? UserDefaults.standard.bool(forKey: "globalHotkeyBassEnabled") : false {
+        didSet {
+            UserDefaults.standard.set(isBassEnhanceShortcutEnabled, forKey: "globalHotkeyBassEnabled")
+            updateRegistration()
+        }
+    }
+
     // Backwards compatibility property
     var isEnabled: Bool {
         get { isANCShortcutEnabled }
@@ -27,9 +41,13 @@ final class GlobalHotkeyManager: ObservableObject {
 
     private var ancHotKeyRef: EventHotKeyRef?
     private var gameModeHotKeyRef: EventHotKeyRef?
+    private var spatialHotKeyRef: EventHotKeyRef?
+    private var bassHotKeyRef: EventHotKeyRef?
     private var isHandlerInstalled = false
     var onCycleANC: (() -> Void)?
     var onToggleLowLatency: (() -> Void)?
+    var onCycleSpatialAudio: (() -> Void)?
+    var onToggleBassEnhance: (() -> Void)?
 
     init() {
         setupHandler()
@@ -44,10 +62,12 @@ final class GlobalHotkeyManager: ObservableObject {
             let status = GetEventParameter(theEvent, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
             if status == noErr && hotKeyID.signature == OSType(0x45415244) {
                 Task { @MainActor in
-                    if hotKeyID.id == 1 {
-                        GlobalHotkeyManager.shared.onCycleANC?()
-                    } else if hotKeyID.id == 2 {
-                        GlobalHotkeyManager.shared.onToggleLowLatency?()
+                    switch hotKeyID.id {
+                    case 1: GlobalHotkeyManager.shared.onCycleANC?()
+                    case 2: GlobalHotkeyManager.shared.onToggleLowLatency?()
+                    case 3: GlobalHotkeyManager.shared.onCycleSpatialAudio?()
+                    case 4: GlobalHotkeyManager.shared.onToggleBassEnhance?()
+                    default: break
                     }
                 }
             }
@@ -57,45 +77,47 @@ final class GlobalHotkeyManager: ObservableObject {
     }
 
     func updateRegistration() {
-        if let ref = ancHotKeyRef {
-            UnregisterEventHotKey(ref)
-            ancHotKeyRef = nil
+        for ref in [ancHotKeyRef, gameModeHotKeyRef, spatialHotKeyRef, bassHotKeyRef] {
+            if let ref { UnregisterEventHotKey(ref) }
         }
-        if let ref = gameModeHotKeyRef {
-            UnregisterEventHotKey(ref)
-            gameModeHotKeyRef = nil
-        }
+        ancHotKeyRef = nil
+        gameModeHotKeyRef = nil
+        spatialHotKeyRef = nil
+        bassHotKeyRef = nil
 
         // Shortcut 1: Control + Option + A -> Cycle ANC
         if isANCShortcutEnabled {
-            let hotKeyID = EventHotKeyID(signature: OSType(0x45415244), id: 1)
-            let status = RegisterEventHotKey(
-                UInt32(kVK_ANSI_A),
-                UInt32(controlKey | optionKey),
-                hotKeyID,
-                GetApplicationEventTarget(),
-                0,
-                &ancHotKeyRef
-            )
-            if status != noErr {
-                NSLog("Failed to register ANC global hotkey (status: %d)", status)
-            }
+            register(id: 1, keyCode: UInt32(kVK_ANSI_A), label: "ANC", into: &ancHotKeyRef)
         }
 
         // Shortcut 2: Control + Option + L -> Toggle Low Latency
         if isGameModeShortcutEnabled {
-            let hotKeyID = EventHotKeyID(signature: OSType(0x45415244), id: 2)
-            let status = RegisterEventHotKey(
-                UInt32(kVK_ANSI_L),
-                UInt32(controlKey | optionKey),
-                hotKeyID,
-                GetApplicationEventTarget(),
-                0,
-                &gameModeHotKeyRef
-            )
-            if status != noErr {
-                NSLog("Failed to register Low Latency global hotkey (status: %d)", status)
-            }
+            register(id: 2, keyCode: UInt32(kVK_ANSI_L), label: "Low Latency", into: &gameModeHotKeyRef)
+        }
+
+        // Shortcut 3: Control + Option + S -> Cycle Spatial Audio
+        if isSpatialAudioShortcutEnabled {
+            register(id: 3, keyCode: UInt32(kVK_ANSI_S), label: "Spatial Audio", into: &spatialHotKeyRef)
+        }
+
+        // Shortcut 4: Control + Option + B -> Toggle Bass Enhance
+        if isBassEnhanceShortcutEnabled {
+            register(id: 4, keyCode: UInt32(kVK_ANSI_B), label: "Bass Enhance", into: &bassHotKeyRef)
+        }
+    }
+
+    private func register(id: UInt32, keyCode: UInt32, label: String, into ref: inout EventHotKeyRef?) {
+        let hotKeyID = EventHotKeyID(signature: OSType(0x45415244), id: id)
+        let status = RegisterEventHotKey(
+            keyCode,
+            UInt32(controlKey | optionKey),
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &ref
+        )
+        if status != noErr {
+            NSLog("Failed to register %@ global hotkey (status: %d)", label, status)
         }
     }
 }

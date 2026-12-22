@@ -4,6 +4,7 @@ import AppKit
 import ServiceManagement
 import UserNotifications
 import SwiftUI
+import WidgetKit
 import EarDeskCore
 
 enum LinkState: Equatable {
@@ -21,19 +22,19 @@ struct MenuBarBatteryIconView: View {
         ZStack {
             // Background ring track
             Circle()
-                .stroke(Color.black.opacity(0.25), lineWidth: 1.8)
+                .stroke(Color.black.opacity(0.32), lineWidth: 2.0)
                 .frame(width: 17, height: 17)
 
             // Battery progress ring
             Circle()
-                .trim(from: 0.0, to: CGFloat(max(0.04, min(1.0, batteryLevel))))
-                .stroke(Color.black, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                .trim(from: 0.0, to: CGFloat(max(0.05, min(1.0, batteryLevel))))
+                .stroke(Color.black, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .frame(width: 17, height: 17)
 
             Image(systemName: iconName)
-                .font(.system(size: 8, weight: .medium))
-                .foregroundColor(.black)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(.black)
         }
         .frame(width: 20, height: 20)
     }
@@ -75,7 +76,45 @@ final class EarbudsController: ObservableObject {
     @Published var dualDevices: [DualDeviceItem] = []
     @Published var ringing: (left: Bool, right: Bool) = (false, false)
     @Published var spatialAudio: SpatialAudioMode = .off
+    @Published var audioCodec: AudioCodec = .aac
+    @Published var isAwaitingReboot: Bool = false
+    @Published var rebootReason: String = ""
+    @Published var gestures: [GestureRecord] = []
+    @Published var personalizedANC: Bool = false
+    @Published var personalSoundEnabled: Bool = false
+    @Published var earFitResult: (left: EarFitResult, right: EarFitResult)?
+    @Published var isTestingEarFit: Bool = false
+    @Published var superMicEnabled: Bool = false
+    @Published var micMode: MicMode = .natural
+    @Published var callTransparencyEnabled: Bool = false
+    @Published var walkieTalkieEnabled: Bool = false
+    @Published var antiLeakageMode: AntiLeakageMode = .off
+    @Published var longBatteryModeEnabled: Bool = false
+    @Published var exclusivityNotice: String?
     @Published var menuBarIcon: NSImage?
+
+    var isLDACEnabled: Bool { audioCodec == .ldac }
+    var isRebootingForCodec: Bool { isAwaitingReboot }
+
+    var isDiracBlockedByLDAC: Bool {
+        (model?.diracLDACExclusive ?? false) && audioCodec == .ldac
+    }
+
+    var isMimiBlockedByLDAC: Bool {
+        (model?.mimiLDACExclusive ?? false) && audioCodec == .ldac
+    }
+
+    var isSpatialBlockedByBass: Bool {
+        (model?.spatialBassExclusive ?? false) && bassEnabled
+    }
+
+    var isBassBlockedBySpatial: Bool {
+        (model?.spatialBassExclusive ?? false) && spatialAudio != .off
+    }
+
+    var isEQBlockedByClipProMode: Bool {
+        (model?.supportsLongBatteryMode ?? false) && (longBatteryModeEnabled || antiLeakageMode == .audioAndCalls)
+    }
 
     private var lastMenuBarBatteryUpdate: Date?
     private var batteryTimer: Timer?
@@ -126,9 +165,19 @@ final class EarbudsController: ObservableObject {
     private let transport = RFCOMMTransport()
     private var parser = PacketParser()
     private var frames = FrameBuilder()
+    private var rebootWatchdogTask: Task<Void, Never>?
+    private var rebootReconnectTask: Task<Void, Never>?
+    private var noticeDismissTask: Task<Void, Never>?
+    private var earFitTimeoutTask: Task<Void, Never>?
+
+    /// UserNotifications, SMAppService, and WidgetCenter require a real `.app` bundle
+    /// with a bundle identifier; SwiftPM debug runs execute a bare Mach-O binary.
+    private static var isBundledApp: Bool {
+        Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
+    }
 
     private func sendConnectionNotification() {
-        guard notifyConnection else { return }
+        guard Self.isBundledApp, notifyConnection else { return }
         let content = UNMutableNotificationContent()
         content.title = "\(deviceName.isEmpty ? "Earbuds" : deviceName) Connected"
         content.body = "Ear-Desk is active. Ready to stream audio."
@@ -138,7 +187,7 @@ final class EarbudsController: ObservableObject {
     }
 
     private func sendDisconnectionNotification() {
-        guard notifyConnection else { return }
+        guard Self.isBundledApp, notifyConnection else { return }
         let content = UNMutableNotificationContent()
         content.title = "\(deviceName.isEmpty ? "Earbuds" : deviceName) Disconnected"
         content.body = "Audio device was disconnected."
@@ -164,15 +213,19 @@ final class EarbudsController: ObservableObject {
             guard let self = self else { return }
             self.setLowLatency(!self.lowLatency)
         }
+        GlobalHotkeyManager.shared.onCycleSpatialAudio = { [weak self] in
+            self?.cycleSpatialAudio()
+        }
+        GlobalHotkeyManager.shared.onToggleBassEnhance = { [weak self] in
+            guard let self = self else { return }
+            self.toggleBassEnhance()
+        }
     }
 
     func applyActivationPolicy() {
         DispatchQueue.main.async {
-            if self.menuBarOnly {
-                NSApp.setActivationPolicy(.accessory)
-            } else {
-                NSApp.setActivationPolicy(.regular)
-            }
+            UserDefaults.standard.set(false, forKey: "menuBarOnlyEnabled")
+            NSApp.setActivationPolicy(.regular)
         }
     }
 
@@ -214,6 +267,13 @@ final class EarbudsController: ObservableObject {
 
     // MARK: Connect
     func connect() {
+        cancelRebootTasks()
+        isAwaitingReboot = false
+        rebootReason = ""
+        openSelectedTransport()
+    }
+
+    private func openSelectedTransport() {
         guard let address = selectedAddress,
               let device = IOBluetoothDevice(addressString: address) else { return }
         deviceName = device.name ?? "Earbuds"
@@ -230,6 +290,13 @@ final class EarbudsController: ObservableObject {
 
     func disconnect() {
         let wasConnected = (link == .connected)
+        cancelRebootTasks()
+        isAwaitingReboot = false
+        rebootReason = ""
+        earFitTimeoutTask?.cancel()
+        earFitTimeoutTask = nil
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
         stopBatteryTimer()
         transport.close()
         link = .idle
@@ -237,15 +304,75 @@ final class EarbudsController: ObservableObject {
         // Clean up session state so reconnection has a clean slate
         battery = BatteryInfo()
         dualDevices = []
+        audioCodec = .aac
+        gestures = []
+        personalizedANC = false
+        personalSoundEnabled = false
+        earFitResult = nil
+        isTestingEarFit = false
+        superMicEnabled = false
+        micMode = .natural
+        callTransparencyEnabled = false
+        walkieTalkieEnabled = false
+        antiLeakageMode = .off
+        longBatteryModeEnabled = false
+        exclusivityNotice = nil
         hasNotifiedLowBattery = false
         ringing = (false, false)
         refreshDevices()
     }
 
+    private func cancelRebootTasks() {
+        rebootWatchdogTask?.cancel()
+        rebootWatchdogTask = nil
+        rebootReconnectTask?.cancel()
+        rebootReconnectTask = nil
+    }
+
+    private func beginRebootExpectation(reason: String, onNoReboot: @escaping @MainActor () -> Void) {
+        isAwaitingReboot = true
+        rebootReason = reason
+        rebootWatchdogTask?.cancel()
+        rebootWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.link == .connected && self.isAwaitingReboot && self.rebootReconnectTask == nil {
+                self.isAwaitingReboot = false
+                self.rebootReason = ""
+                onNoReboot()
+            }
+        }
+    }
+
+    private func startRebootReconnect() {
+        guard rebootReconnectTask == nil else { return }
+        let reasonText = rebootReason.isEmpty ? "device setting change" : rebootReason
+        rebootReconnectTask = Task { [weak self] in
+            // Wait ~9s for earbuds to finish rebooting and re-establish Bluetooth link
+            try? await Task.sleep(nanoseconds: 9_000_000_000)
+            for _ in 0..<6 {
+                guard let self, !Task.isCancelled, self.isAwaitingReboot, self.link != .connected else { return }
+                self.openSelectedTransport()
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+            }
+            guard let self, !Task.isCancelled else { return }
+            if self.isAwaitingReboot && self.link != .connected {
+                self.isAwaitingReboot = false
+                self.rebootReason = ""
+                self.rebootReconnectTask = nil
+                self.link = .failed("Earbuds rebooted for \(reasonText), but auto-reconnect timed out. Click Connect to retry.")
+            }
+        }
+    }
+
     private func didOpen() {
+        let wasRebooting = isAwaitingReboot
+        isAwaitingReboot = false
+        rebootReason = ""
+        cancelRebootTasks()
         link = .connected
         startBatteryTimer()
-        sendConnectionNotification()
+        if !wasRebooting { sendConnectionNotification() }
         Task {
             await initDevice()
             // Second pass for dual connection to ensure list populates after initial query stabilizes
@@ -257,6 +384,14 @@ final class EarbudsController: ObservableObject {
     }
 
     private func didClose(_ message: String?) {
+        if isAwaitingReboot {
+            stopBatteryTimer()
+            link = .connecting
+            rebootWatchdogTask?.cancel()
+            rebootWatchdogTask = nil
+            startRebootReconnect()
+            return
+        }
         if link == .connected { sendDisconnectionNotification() }
         stopBatteryTimer()
         if let message { link = .failed(message) }
@@ -274,12 +409,26 @@ final class EarbudsController: ObservableObject {
         if model?.supportsInEar ?? true { steps.append((Command.getInEar, [])) }
         steps.append((Command.getLatency, []))
         if model?.hasANC ?? true { steps.append((Command.getANC, [])) }
+        if model?.supportsPersonalizedANC ?? false { steps.append((Command.getPersonalizedANC, [])) }
+        if let backend = model?.personalSoundBackend {
+            steps.append((backend == .mimi ? Command.getMimiPersonalSound : Command.getAudiodoPersonalSound, []))
+        }
         if model?.supportsBassEnhance ?? false { steps.append((Command.getBass, [])) }
         if !(model?.supportedSpatialModes.isEmpty ?? true) { steps.append((Command.getSpatialAudio, [])) }
+        if model?.supportsAudioCodec ?? false { steps.append((Command.getAudioCodec, [])) }
+        if model?.supportsSuperMicSuite ?? false {
+            steps.append((Command.getSuperMic, []))
+            steps.append((Command.getMicMode, []))
+            steps.append((Command.getCallTransparency, []))
+            steps.append((Command.getWalkieTalkie, []))
+        }
+        if model?.supportsAntiLeakage ?? false { steps.append((Command.getAntiLeakage, [])) }
+        if model?.supportsLongBatteryMode ?? false { steps.append((Command.getLongBatteryMode, [])) }
         if model?.supportsDualConnection ?? true {
             steps.append((Command.getDualConnection, []))
             steps.append(Messages.getDualConnectionList(start: 0))
         }
+        steps.append((Command.getGestures, []))
         steps.append((Command.getCustomEQ, []))
         for (cmd, payload) in steps {
             send(cmd, payload)
@@ -289,6 +438,7 @@ final class EarbudsController: ObservableObject {
 
     // MARK: - Launch at Login
     @Published var launchAtLogin: Bool = {
+        guard EarbudsController.isBundledApp else { return false }
         if #available(macOS 13.0, *) {
             return SMAppService.mainApp.status == .enabled
         }
@@ -296,6 +446,10 @@ final class EarbudsController: ObservableObject {
     }()
 
     func setLaunchAtLogin(_ enabled: Bool) {
+        guard Self.isBundledApp else {
+            launchAtLogin = false
+            return
+        }
         if #available(macOS 13.0, *) {
             do {
                 if enabled {
@@ -341,6 +495,7 @@ final class EarbudsController: ObservableObject {
     }
 
     private func requestNotificationPermission() {
+        guard Self.isBundledApp else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
@@ -386,6 +541,7 @@ final class EarbudsController: ObservableObject {
 
         if !lowCells.isEmpty && !hasNotifiedLowBattery {
             hasNotifiedLowBattery = true
+            guard Self.isBundledApp else { return }
             let content = UNMutableNotificationContent()
             content.title = "Low Battery Alert"
             content.body = "\(lowCells.joined(separator: ", ")) is running low on battery (\(limit)% or lower). Please charge your device."
@@ -470,7 +626,8 @@ final class EarbudsController: ObservableObject {
         let isConn = (link == .connected)
         let name = deviceName.isEmpty ? (model?.displayName ?? "Nothing Ear") : deviceName
         let mBase = model?.base ?? "B155"
-        let ancStr: String? = isConn ? (anc?.title) : nil
+        let ancStr: String? = isConn ? (anc?.shortTitle) : nil
+        let codecStr: String? = (isConn && (model?.supportsAudioCodec ?? false)) ? audioCodec.title : nil
 
         let shared = SharedDeviceBatteryState(
             isConnected: isConn,
@@ -485,9 +642,13 @@ final class EarbudsController: ObservableObject {
             stereoLevel: battery.stereo?.level,
             stereoCharging: battery.stereo?.charging ?? false,
             ancMode: ancStr,
+            audioCodec: codecStr,
             lastUpdated: Date()
         )
         shared.save()
+        if Self.isBundledApp, #available(macOS 14.0, *) {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
     }
 
     // MARK: Send
@@ -495,6 +656,20 @@ final class EarbudsController: ObservableObject {
         transport.write(frames.build(command, payload: payload))
     }
     private func send(_ message: (UInt16, [UInt8])) { send(message.0, message.1) }
+
+    func showExclusivityNotice(_ message: String) {
+        noticeDismissTask?.cancel()
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            exclusivityNotice = message
+        }
+        noticeDismissTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                self.exclusivityNotice = nil
+            }
+        }
+    }
 
     var primaryBatteryPercentageString: String? {
         guard link == .connected else { return nil }
@@ -512,6 +687,7 @@ final class EarbudsController: ObservableObject {
 
     func cycleANC() {
         guard link == .connected else { return }
+        guard model?.hasANC ?? true else { return }
         let next: ANCMode
         switch anc {
         case .high?, .mid?, .low?, .adaptive?:
@@ -525,12 +701,36 @@ final class EarbudsController: ObservableObject {
         setANC(next)
     }
 
+    func cycleSpatialAudio() {
+        guard link == .connected else { return }
+        guard let modes = model?.supportedSpatialModes, modes.count > 1 else { return }
+        let idx = modes.firstIndex(of: spatialAudio) ?? 0
+        let next = modes[(idx + 1) % modes.count]
+        setSpatialAudio(next)
+    }
+
+    func toggleBassEnhance() {
+        guard link == .connected else { return }
+        guard model?.supportsBassEnhance ?? false, model?.canWriteBassEnhance ?? true else { return }
+        let defaultLevel = (model?.threeStageBass ?? false) ? 1 : 3
+        setBass(enabled: !bassEnabled, level: bassLevel == 0 ? defaultLevel : bassLevel)
+    }
+
     func setANC(_ mode: ANCMode) {
         anc = mode
         send(Messages.setANC(mode))
+        syncStateToWidget()
     }
 
     func setEQ(wire: UInt8) {
+        if wire == 0 && isDiracBlockedByLDAC {
+            showExclusivityNotice("Dirac Opteo is unavailable while LDAC is enabled.")
+            return
+        }
+        if isEQBlockedByClipProMode {
+            showExclusivityNotice("Equalizer is disabled while Long Battery or Anti-Leakage (Audio & Calls) is active.")
+            return
+        }
         eqWire = wire
         send(isListeningMode ? Messages.setListeningMode(wire) : Messages.setEQ(wire))
         if wire == 6 {
@@ -539,6 +739,10 @@ final class EarbudsController: ObservableObject {
     }
 
     func setCustomEQBands(bass: Int, mid: Int, treble: Int) {
+        if isEQBlockedByClipProMode {
+            showExclusivityNotice("Custom EQ is disabled while Long Battery or Anti-Leakage (Audio & Calls) is active.")
+            return
+        }
         customEQ = CustomEQ(bass: bass, mid: mid, treble: treble)
         savePersistedCustomEQ()
         let freq = model?.customEQHighShelfFreq ?? 3500.0
@@ -546,6 +750,10 @@ final class EarbudsController: ObservableObject {
     }
 
     func setSpatialAudio(_ mode: SpatialAudioMode) {
+        if mode != .off && isSpatialBlockedByBass {
+            showExclusivityNotice("Spatial Audio is unavailable while Bass Enhance is enabled on this model.")
+            return
+        }
         spatialAudio = mode
         send(Messages.setSpatialAudio(mode))
     }
@@ -553,18 +761,54 @@ final class EarbudsController: ObservableObject {
     func setInEar(_ on: Bool) { inEarDetection = on; send(Messages.setInEar(on)) }
     func setLowLatency(_ on: Bool) { lowLatency = on; send(Messages.setLowLatency(on)) }
 
+    func setLDAC(_ enabled: Bool) {
+        setAudioCodec(enabled ? .ldac : .aac)
+    }
+
+    func setAudioCodec(_ codec: AudioCodec) {
+        guard link == .connected, !isAwaitingReboot else { return }
+        guard audioCodec != codec else { return }
+        if codec == .ldac && (model?.diracLDACExclusive ?? false) && eqWire == 0 {
+            showExclusivityNotice("Switching to LDAC disables Dirac Opteo on this model.")
+        } else if codec == .ldac && (model?.mimiLDACExclusive ?? false) && personalSoundEnabled {
+            showExclusivityNotice("Switching to LDAC disables Mimi Personal Sound on this model.")
+        }
+        audioCodec = codec
+        syncStateToWidget()
+        send(Messages.setAudioCodec(codec))
+        beginRebootExpectation(reason: "audio codec change") { [weak self] in
+            self?.send(Command.getAudioCodec, [])
+        }
+    }
+
     func setBass(enabled: Bool, level: Int) {
+        guard model?.canWriteBassEnhance ?? true else {
+            showExclusivityNotice("Bass Enhance is read-only on this model.")
+            return
+        }
+        if enabled && isBassBlockedBySpatial {
+            showExclusivityNotice("Bass Enhance is unavailable while Spatial Audio is enabled on this model.")
+            return
+        }
         bassEnabled = enabled
         bassLevel = level
         send(Messages.setBass(enabled: enabled, level: level, threeStage: model?.threeStageBass ?? false))
     }
 
     func setDualConnection(_ enabled: Bool) {
+        guard link == .connected, !isAwaitingReboot else { return }
         dualConnectionEnabled = enabled
         send(Messages.setDualConnection(enabled))
-        // Re-read dual device list after toggling
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            self?.refreshDualConnectionList()
+        if model?.dualConnectionReboots ?? false {
+            beginRebootExpectation(reason: "dual connection change") { [weak self] in
+                self?.send(Command.getDualConnection, [])
+                self?.refreshDualConnectionList()
+            }
+        } else {
+            // Re-read dual device list after toggling
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.refreshDualConnectionList()
+            }
         }
     }
 
@@ -586,6 +830,94 @@ final class EarbudsController: ObservableObject {
         }
     }
 
+    func refreshGestures() {
+        guard link == .connected else { return }
+        send(Command.getGestures, [])
+    }
+
+    func setGesture(record: GestureRecord, newAction: UInt8) {
+        guard link == .connected else { return }
+        if let idx = gestures.firstIndex(where: { $0.id == record.id }) {
+            gestures[idx].action = newAction
+        }
+        send(Messages.setGesture(device: record.device, button: record.button, type: record.type, action: newAction))
+    }
+
+    func setPersonalizedANC(_ on: Bool) {
+        guard link == .connected, model?.supportsPersonalizedANC ?? false else { return }
+        personalizedANC = on
+        send(Messages.setPersonalizedANC(on))
+    }
+
+    func setPersonalSound(_ on: Bool) {
+        guard link == .connected, let backend = model?.personalSoundBackend else { return }
+        if on && isMimiBlockedByLDAC {
+            showExclusivityNotice("Mimi Personal Sound is unavailable while LDAC is enabled.")
+            return
+        }
+        personalSoundEnabled = on
+        send(Messages.setPersonalSound(on, backend: backend))
+    }
+
+    func startEarFitTest() {
+        guard link == .connected, model?.supportsEarFitTest ?? false else { return }
+        earFitTimeoutTask?.cancel()
+        earFitResult = nil
+        withAnimation(.easeInOut(duration: 0.2)) {
+            isTestingEarFit = true
+        }
+        send(Messages.startEarFitTest())
+        earFitTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.isTestingEarFit {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    self.isTestingEarFit = false
+                }
+                self.showExclusivityNotice("Ear tip fit test timed out. Make sure both earbuds are seated in your ears.")
+            }
+        }
+    }
+
+    func setSuperMic(_ on: Bool) {
+        guard link == .connected, model?.supportsSuperMicSuite ?? false else { return }
+        superMicEnabled = on
+        send(Messages.setSuperMic(on))
+    }
+
+    func setMicMode(_ mode: MicMode) {
+        guard link == .connected, model?.supportsSuperMicSuite ?? false else { return }
+        micMode = mode
+        send(Messages.setMicMode(mode))
+    }
+
+    func setCallTransparency(_ on: Bool) {
+        guard link == .connected, model?.supportsSuperMicSuite ?? false else { return }
+        callTransparencyEnabled = on
+        send(Messages.setCallTransparency(on))
+    }
+
+    func setWalkieTalkie(_ on: Bool) {
+        guard link == .connected, model?.supportsSuperMicSuite ?? false else { return }
+        walkieTalkieEnabled = on
+        send(Messages.setWalkieTalkie(on))
+    }
+
+    func setAntiLeakage(_ mode: AntiLeakageMode) {
+        guard link == .connected, model?.supportsAntiLeakage ?? false else { return }
+        antiLeakageMode = mode
+        send(Messages.setAntiLeakage(mode))
+    }
+
+    func setLongBatteryMode(_ on: Bool) {
+        guard link == .connected, !isAwaitingReboot, model?.supportsLongBatteryMode ?? false else { return }
+        longBatteryModeEnabled = on
+        send(Messages.setLongBatteryMode(on))
+        beginRebootExpectation(reason: "long battery mode") { [weak self] in
+            self?.send(Command.getLongBatteryMode, [])
+        }
+    }
+
     func ring(left: Bool, on: Bool) {
         if left { ringing.left = on } else { ringing.right = on }
         send(Messages.ring(on: on, left: left, style: model?.ringStyle ?? .perBud))
@@ -604,7 +936,10 @@ final class EarbudsController: ObservableObject {
             checkLowBatteryNotifications(battery)
             syncStateToWidget()
         case let c where Command.ancResponses.contains(c):
-            if let m = Messages.parseANC(p) { anc = m }
+            if let m = Messages.parseANC(p) {
+                anc = m
+                syncStateToWidget()
+            }
         case let c where Command.eqResponses.contains(c):
             if let v = Messages.parseEQ(p) { eqWire = v }
         case Command.firmwareResponse:
@@ -623,7 +958,7 @@ final class EarbudsController: ObservableObject {
                 bassEnabled = v.enabled; bassLevel = v.level
             }
         case let c where Command.spatialAudioResponses.contains(c):
-            if let mode = Messages.parseSpatialAudio(p) {
+            if let mode = Messages.parseSpatialAudio(p, ignoreHeadByte: model?.ignoresSpatialHeadByte ?? false) {
                 spatialAudio = mode
             }
         case Command.dualConnectionResponse:
@@ -636,6 +971,58 @@ final class EarbudsController: ObservableObject {
         case Command.dualConnectionPush:
             // Device connected / disconnected push notification
             refreshDualConnectionList()
+        case Command.audioCodecResponse:
+            if let codec = Messages.parseAudioCodec(p) {
+                audioCodec = codec
+                syncStateToWidget()
+            }
+        case Command.gesturesResponse:
+            gestures = Messages.parseGestures(p)
+        case Command.personalizedANCResponse:
+            if let v = Messages.parseFlag(p, nonzeroIsTrue: true) {
+                personalizedANC = v
+            }
+        case Command.mimiPersonalSoundResponse:
+            if let v = Messages.parseFlag(p, nonzeroIsTrue: false) {
+                personalSoundEnabled = v
+            }
+        case let c where Command.audiodoPersonalSoundResponses.contains(c):
+            if let v = Messages.parseFlag(p, nonzeroIsTrue: false) {
+                personalSoundEnabled = v
+            }
+        case Command.earFitTestPush:
+            if let result = Messages.parseEarFitResult(p) {
+                earFitTimeoutTask?.cancel()
+                earFitTimeoutTask = nil
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                    earFitResult = result
+                    isTestingEarFit = false
+                }
+            }
+        case Command.superMicResponse:
+            if let v = Messages.parseFlag(p, nonzeroIsTrue: false) {
+                superMicEnabled = v
+            }
+        case Command.micModeResponse:
+            if let mode = Messages.parseMicMode(p) {
+                micMode = mode
+            }
+        case Command.callTransparencyResponse:
+            if let v = Messages.parseFlag(p, nonzeroIsTrue: false) {
+                callTransparencyEnabled = v
+            }
+        case Command.walkieTalkieResponse:
+            if let v = Messages.parseFlag(p, nonzeroIsTrue: false) {
+                walkieTalkieEnabled = v
+            }
+        case Command.antiLeakageResponse:
+            if let mode = Messages.parseAntiLeakage(p) {
+                antiLeakageMode = mode
+            }
+        case Command.longBatteryModeResponse:
+            if let v = Messages.parseFlag(p, nonzeroIsTrue: false) {
+                longBatteryModeEnabled = v
+            }
         default:
             break
         }

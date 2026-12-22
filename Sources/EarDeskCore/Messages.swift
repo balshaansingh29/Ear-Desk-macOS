@@ -28,6 +28,17 @@ public enum ANCMode: Equatable, CaseIterable {
         case .adaptive: return "Noise Cancellation: Adaptive"
         }
     }
+
+    public var shortTitle: String {
+        switch self {
+        case .off: return "OFF"
+        case .transparency: return "TRANSP"
+        case .high: return "ANC HIGH"
+        case .mid: return "ANC MID"
+        case .low: return "ANC LOW"
+        case .adaptive: return "ADAPTIVE"
+        }
+    }
 }
 
 public struct BatteryInfo: Equatable {
@@ -80,8 +91,9 @@ public enum Messages {
     public static func setListeningMode(_ index: UInt8) -> (UInt16, [UInt8]) {
         (Command.setListeningMode, [index, 0x00])
     }
+    /// In-ear detection set: 0xF004 [0x01, 0x01, on ? 0x01 : 0x00] per ear-web & nothingctl.
     public static func setInEar(_ on: Bool) -> (UInt16, [UInt8]) {
-        (Command.setInEar, [on ? 0x01 : 0x00])
+        (Command.setInEar, [0x01, 0x01, on ? 0x01 : 0x00])
     }
     public static func setLowLatency(_ on: Bool) -> (UInt16, [UInt8]) {
         (Command.setLatency, [on ? 0x01 : 0x02, 0x00])
@@ -135,6 +147,62 @@ public enum Messages {
     public static func setSpatialAudio(_ mode: SpatialAudioMode) -> (UInt16, [UInt8]) {
         let (m, h) = mode.wirePayload
         return (Command.setSpatialAudio, [m, h])
+    }
+
+    /// Audio Codec payload: [0x00 = AAC, 0x01 = LHDC, 0x02 = LDAC]. Reboots the earbuds.
+    public static func setAudioCodec(_ codec: AudioCodec) -> (UInt16, [UInt8]) {
+        (Command.setAudioCodec, [codec.rawValue])
+    }
+
+    /// Gesture remap payload: [count=0x01, device, button, type, action].
+    public static func setGesture(device: UInt8, button: UInt8, type: UInt8, action: UInt8) -> (UInt16, [UInt8]) {
+        (Command.setGesture, [0x01, device, button, type, action])
+    }
+
+    /// Personalized ANC payload (B155): [0x01] on, [0x00] off.
+    public static func setPersonalizedANC(_ on: Bool) -> (UInt16, [UInt8]) {
+        (Command.setPersonalizedANC, [on ? 0x01 : 0x00])
+    }
+
+    /// Personal Sound Profile toggle (Mimi on B155/B171, Audiodo on B170/B173/B175/B184/B192).
+    public static func setPersonalSound(_ on: Bool, backend: PersonalSoundBackend) -> (UInt16, [UInt8]) {
+        switch backend {
+        case .mimi:
+            return (Command.setMimiPersonalSound, [on ? 0x01 : 0x00])
+        case .audiodo:
+            return (Command.setAudiodoPersonalSound, [on ? 0x01 : 0x00])
+        }
+    }
+
+    /// Starts the ear tip fit test tone (result arrives asynchronously via 0xE00D push).
+    public static func startEarFitTest() -> (UInt16, [UInt8]) {
+        (Command.startEarFitTest, [0x01])
+    }
+
+    /// Ear (3) Super Mic suite.
+    public static func setSuperMic(_ on: Bool) -> (UInt16, [UInt8]) {
+        (Command.setSuperMic, [on ? 0x01 : 0x00])
+    }
+
+    public static func setMicMode(_ mode: MicMode) -> (UInt16, [UInt8]) {
+        (Command.setMicMode, [mode.rawValue])
+    }
+
+    public static func setCallTransparency(_ on: Bool) -> (UInt16, [UInt8]) {
+        (Command.setCallTransparency, [on ? 0x01 : 0x00])
+    }
+
+    public static func setWalkieTalkie(_ on: Bool) -> (UInt16, [UInt8]) {
+        (Command.setWalkieTalkie, [on ? 0x01 : 0x00])
+    }
+
+    /// CMF Clip Pro (B189) Anti-Leakage & Long Battery Mode (reboots device).
+    public static func setAntiLeakage(_ mode: AntiLeakageMode) -> (UInt16, [UInt8]) {
+        (Command.setAntiLeakage, [mode.rawValue])
+    }
+
+    public static func setLongBatteryMode(_ on: Bool) -> (UInt16, [UInt8]) {
+        (Command.setLongBatteryMode, [on ? 0x01 : 0x00])
     }
 
     /// Constructs the 53-byte payload for 0xF041:
@@ -305,10 +373,61 @@ public enum Messages {
     }
 
     /// Parses 0x404F / 0xE029 Spatial Audio reply. Byte 8 is mode, byte 9 is head tracking.
-    public static func parseSpatialAudio(_ p: Packet) -> SpatialAudioMode? {
+    /// Some models (B189) carry noise in the head byte; pass `ignoreHeadByte: true` for those.
+    public static func parseSpatialAudio(_ p: Packet, ignoreHeadByte: Bool = false) -> SpatialAudioMode? {
         guard p.raw.count > 8 else { return nil }
         let modeByte = p.raw[8]
-        let headByte = p.raw.count > 9 ? p.raw[9] : 0
+        let headByte: UInt8 = (!ignoreHeadByte && p.raw.count > 9) ? p.raw[9] : 0
         return SpatialAudioMode.from(modeByte: modeByte, headByte: headByte)
+    }
+
+    /// Parses 0x4029 Audio Codec reply. Byte 8 = codec index (out-of-range treated as AAC).
+    public static func parseAudioCodec(_ p: Packet) -> AudioCodec? {
+        guard p.raw.count > 8 else { return nil }
+        return AudioCodec(rawValue: p.raw[8]) ?? .aac
+    }
+
+    /// Parses 0x4018 Gestures reply: byte 8 = count, followed by 4-byte tuples [device, button, type, action].
+    public static func parseGestures(_ p: Packet) -> [GestureRecord] {
+        guard p.raw.count > 8 else { return [] }
+        let count = Int(p.raw[8])
+        var records: [GestureRecord] = []
+        for i in 0..<count {
+            let base = 9 + i * 4
+            guard p.raw.count >= base + 4 else { break }
+            records.append(GestureRecord(
+                device: p.raw[base],
+                button: p.raw[base + 1],
+                type: p.raw[base + 2],
+                action: p.raw[base + 3]
+            ))
+        }
+        return records
+    }
+
+    /// Parses single-byte boolean responses (0x4020, 0x4022, 0x405A, 0xE019, 0x6019, 0x405E, 0x405F, 0x4060, 0x4067).
+    public static func parseFlag(_ p: Packet, nonzeroIsTrue: Bool = false) -> Bool? {
+        guard p.raw.count > 8 else { return nil }
+        return nonzeroIsTrue ? (p.raw[8] != 0) : (p.raw[8] == 1)
+    }
+
+    /// Parses 0xE00D Ear Fit Test push: byte 8 = left result, byte 9 = right result.
+    public static func parseEarFitResult(_ p: Packet) -> (left: EarFitResult, right: EarFitResult)? {
+        guard p.raw.count > 9 else { return nil }
+        let left = EarFitResult(rawValue: p.raw[8]) ?? .notDetected
+        let right = EarFitResult(rawValue: p.raw[9]) ?? .notDetected
+        return (left, right)
+    }
+
+    /// Parses 0x4064 Mic Mode reply.
+    public static func parseMicMode(_ p: Packet) -> MicMode? {
+        guard p.raw.count > 8 else { return nil }
+        return MicMode(rawValue: p.raw[8])
+    }
+
+    /// Parses 0x4071 Anti-Leakage reply.
+    public static func parseAntiLeakage(_ p: Packet) -> AntiLeakageMode? {
+        guard p.raw.count > 8 else { return nil }
+        return AntiLeakageMode(rawValue: p.raw[8])
     }
 }

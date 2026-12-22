@@ -9,36 +9,64 @@ public enum Command {
     // Requests (host -> buds)
     public static let getBattery: UInt16 = 0xC007
     public static let getInEar: UInt16 = 0xC00E
+    public static let getGestures: UInt16 = 0xC018
     public static let getANC: UInt16 = 0xC01E
     public static let getEQ: UInt16 = 0xC01F
+    public static let getPersonalizedANC: UInt16 = 0xC020
+    public static let getMimiPersonalSound: UInt16 = 0xC022
     public static let getDualConnection: UInt16 = 0xC027
     public static let getDualConnectionList: UInt16 = 0xC028
+    public static let getAudioCodec: UInt16 = 0xC029
     public static let getLatency: UInt16 = 0xC041
     public static let getFirmware: UInt16 = 0xC042
     public static let getCustomEQ: UInt16 = 0xC044
     public static let getBass: UInt16 = 0xC04E
     public static let getSpatialAudio: UInt16 = 0xC04F
     public static let getListeningMode: UInt16 = 0xC050
+    public static let getAudiodoPersonalSound: UInt16 = 0xC05A
+    public static let getSuperMic: UInt16 = 0xC05E
+    public static let getCallTransparency: UInt16 = 0xC05F
+    public static let getWalkieTalkie: UInt16 = 0xC060
+    public static let getMicMode: UInt16 = 0xC064
+    public static let getLongBatteryMode: UInt16 = 0xC067
+    public static let getAntiLeakage: UInt16 = 0xC071
 
     public static let ring: UInt16 = 0xF002
+    public static let setGesture: UInt16 = 0xF003
     public static let setInEar: UInt16 = 0xF004
     public static let setTime: UInt16 = 0xF00A
     public static let setANC: UInt16 = 0xF00F
     public static let setEQ: UInt16 = 0xF010
+    public static let setPersonalizedANC: UInt16 = 0xF011
+    public static let startEarFitTest: UInt16 = 0xF014
+    public static let setMimiPersonalSound: UInt16 = 0xF015
     public static let setDualConnection: UInt16 = 0xF01A
     public static let setDualDeviceConnect: UInt16 = 0xF01B
+    public static let setAudioCodec: UInt16 = 0xF01C
     public static let setListeningMode: UInt16 = 0xF01D
     public static let setLatency: UInt16 = 0xF040
     public static let setCustomEQ: UInt16 = 0xF041
     public static let setBass: UInt16 = 0xF051
     public static let setSpatialAudio: UInt16 = 0xF052
+    public static let setAudiodoPersonalSound: UInt16 = 0xF05C
+    public static let setSuperMic: UInt16 = 0xF05F
+    public static let setCallTransparency: UInt16 = 0xF060
+    public static let setWalkieTalkie: UInt16 = 0xF061
+    public static let setMicMode: UInt16 = 0xF065
+    public static let setLongBatteryMode: UInt16 = 0xF068
+    public static let setAntiLeakage: UInt16 = 0xF075
 
     // Responses / notifications (buds -> host)
     public static let batteryResponses: Set<UInt16> = [0xE001, 0x4007]
     public static let ancResponses: Set<UInt16> = [0xE003, 0x6003, 0x401E]
     public static let eqResponses: Set<UInt16> = [0x401F, 0x4050]
+    public static let gesturesResponse: UInt16 = 0x4018
+    public static let personalizedANCResponse: UInt16 = 0x4020
+    public static let mimiPersonalSoundResponse: UInt16 = 0x4022
     public static let dualConnectionResponse: UInt16 = 0x4027
     public static let dualConnectionListResponse: UInt16 = 0x4028
+    public static let audioCodecResponse: UInt16 = 0x4029
+    public static let earFitTestPush: UInt16 = 0xE00D
     public static let dualConnectionPush: UInt16 = 0xE00E
     public static let firmwareResponse: UInt16 = 0x4042
     public static let inEarResponse: UInt16 = 0x400E
@@ -46,6 +74,13 @@ public enum Command {
     public static let customEQResponse: UInt16 = 0x4044
     public static let bassResponse: UInt16 = 0x404E
     public static let spatialAudioResponses: Set<UInt16> = [0x404F, 0xE029, 0x6029]
+    public static let audiodoPersonalSoundResponses: Set<UInt16> = [0x405A, 0xE019, 0x6019]
+    public static let superMicResponse: UInt16 = 0x405E
+    public static let callTransparencyResponse: UInt16 = 0x405F
+    public static let walkieTalkieResponse: UInt16 = 0x4060
+    public static let micModeResponse: UInt16 = 0x4064
+    public static let longBatteryModeResponse: UInt16 = 0x4067
+    public static let antiLeakageResponse: UInt16 = 0x4071
 }
 
 public enum CRC16 {

@@ -13,6 +13,7 @@ public struct SharedDeviceBatteryState: Codable, Equatable {
     public var stereoLevel: Int?
     public var stereoCharging: Bool
     public var ancMode: String?
+    public var audioCodec: String?
     public var lastUpdated: Date
 
     public init(
@@ -28,6 +29,7 @@ public struct SharedDeviceBatteryState: Codable, Equatable {
         stereoLevel: Int? = nil,
         stereoCharging: Bool = false,
         ancMode: String? = nil,
+        audioCodec: String? = nil,
         lastUpdated: Date = Date()
     ) {
         self.isConnected = isConnected
@@ -42,6 +44,7 @@ public struct SharedDeviceBatteryState: Codable, Equatable {
         self.stereoLevel = stereoLevel
         self.stereoCharging = stereoCharging
         self.ancMode = ancMode
+        self.audioCodec = audioCodec
         self.lastUpdated = lastUpdated
     }
 

@@ -75,7 +75,11 @@ Communicating directly over **Bluetooth Classic (RFCOMM)** with zero electron bl
 - ⚡ **Auto-Connect**: Detects when your earbuds pair to macOS and automatically initializes the control link.
 - 🔔 **Low Battery Desktop Notifications**: Native alerts when battery level drops below 15%.
 - 🎯 **Find My Earbuds**: Acoustic chirping alarm to quickly locate misplaced earbuds around your desk.
-- 👂 **In-Ear Detection & Low Latency Game Mode**: One-tap toggles for smart auto-pause and ultra-low audio latency.
+- 👂 **In-Ear Detection, Low Latency & Full Codec Picker**: One-tap toggles for smart auto-pause, low latency game mode, and **AAC / LHDC / LDAC** audio codec switching on supported models (with automatic reboot reconnect).
+- 🎚️ **Personalized ANC & Personal Sound**: Toggle Personalized ANC (`B155`) and Mimi / Audiodo Personal Sound profiles directly from Quick Settings.
+- 👆 **Gesture Controls & Ear Tip Fit Test**: Remap pinch, tap, and hold gestures (with customizable ANC cycle modes) and run acoustic ear tip seal tests.
+- 🎙️ **Ear (3) Super Mic & CMF Clip Pro Extras**: Support for Super Mic, Mic Mode, Call Transparency, Walkie-Talkie (`B173`), Anti-Leakage, and Long Battery Mode (`B189`).
+- ⌨️ **Global Shortcuts & Live Widget Sync**: Cycle ANC (`⌃⌥A`), toggle Low Latency (`⌃⌥L`), cycle Spatial Audio (`⌃⌥S`), toggle Bass Enhance (`⌃⌥B`), and see live ANC & codec badges on your desktop widget.
 
 ---
 
@@ -102,12 +106,12 @@ brew install --cask https://raw.githubusercontent.com/balshaansingh29/Ear-Desk-m
 ### Option 2: Drag-and-Drop DMG (Recommended) 💿
 Download the latest pre-compiled installer from [GitHub Releases](https://github.com/balshaansingh29/Ear-Desk-macOS/releases/latest):
 
-1. Download **[`Ear-Desk-macOS-v1.8.1.dmg`](https://github.com/balshaansingh29/Ear-Desk-macOS/releases/download/v1.8.1/Ear-Desk-macOS-v1.8.1.dmg)**.
+1. Download **[`Ear-Desk-macOS-v2.0.0.dmg`](https://github.com/balshaansingh29/Ear-Desk-macOS/releases/download/v2.0.0/Ear-Desk-macOS-v2.0.0.dmg)**.
 2. Open the disk image and drag **`Ear-Desk.app`** into **`Applications`**.
 3. Launch **Ear-Desk** and approve the Bluetooth permission request when prompted.
 
 ### Option 3: Portable ZIP Archive 📁
-- Download **[`Ear-Desk-macOS-v1.8.1.zip`](https://github.com/balshaansingh29/Ear-Desk-macOS/releases/download/v1.8.1/Ear-Desk-macOS-v1.8.1.zip)**, unzip, and launch directly.
+- Download **[`Ear-Desk-macOS-v2.0.0.zip`](https://github.com/balshaansingh29/Ear-Desk-macOS/releases/download/v2.0.0/Ear-Desk-macOS-v2.0.0.zip)**, unzip, and launch directly.
 
 ---
 
